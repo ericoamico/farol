@@ -1,4 +1,4 @@
-; makensis -DVERSION=0.1.0 -DEXE=path\to\farol.exe -DOUT=farol-setup.exe packaging/windows/farol.nsi
+; makensis -DVERSION=0.2.0 -DEXE=path\to\farol.exe -DOUT=farol-setup.exe packaging/windows/farol.nsi
 ; Installs for the current user, so no administrator rights are needed.
 Unicode true
 !include "MUI2.nsh"

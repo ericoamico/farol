@@ -8,6 +8,7 @@ mod lang;
 mod list;
 mod lsp;
 mod ops;
+mod pairs;
 mod search;
 mod servers;
 mod settings;

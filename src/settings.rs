@@ -33,6 +33,8 @@ pub struct Editor {
     pub word_wrap: bool,
     pub line_numbers: bool,
     pub format_on_save: bool,
+    /// Add the closing bracket or quote while typing.
+    pub auto_close_pairs: bool,
     pub tab_moves_focus: bool,
 }
 
@@ -46,6 +48,7 @@ impl Default for Editor {
             word_wrap: false,
             line_numbers: true,
             format_on_save: false,
+            auto_close_pairs: true,
             tab_moves_focus: false,
         }
     }

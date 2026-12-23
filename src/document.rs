@@ -3,6 +3,7 @@
 use crate::highlight::{self, Kind};
 use crate::lang::Lang;
 use crate::ops::{self, Sel};
+use crate::pairs::{Pair, Typing};
 use crate::settings::Editor as EditorSettings;
 use crate::theme::Theme;
 use egui::text::{CCursor, CCursorRange, CharIndex, LayoutJob, LayoutSection, TextFormat};
@@ -60,6 +61,9 @@ pub struct Document {
     pub version: u64,
     pub read_only: bool,
     pub sel: Sel,
+    /// Closing brackets and quotes added while typing, valid for `pairs_version`.
+    pairs: Vec<Pair>,
+    pairs_version: u64,
     pub insert_spaces: bool,
     pub tab_size: usize,
     pub crlf: bool,
@@ -120,6 +124,8 @@ impl Document {
             read_only: false,
             sel: (0, 0),
             insert_spaces: cfg.insert_spaces,
+            pairs: vec![],
+            pairs_version: 0,
             tab_size: cfg.tab_size,
             crlf: cfg!(windows),
             bom: false,
@@ -432,8 +438,22 @@ impl Document {
         let view = ui.available_rect_before_wrap();
         ui.painter().rect_filled(view, 0.0, a.theme.bg);
         let mut text = std::mem::take(&mut self.text);
+        let mut pairs = std::mem::take(&mut self.pairs);
+        if self.pairs_version != self.version {
+            pairs.clear();
+        }
+        let mut typing = Typing::new(&mut text, &mut pairs, self.lang, self.indent_unit());
+        // Pasted, dictated or half-composed text goes in as it is.
+        let (as_is, cut) = ui.input(|i| {
+            use egui::{Event, ImeEvent, Key};
+            let as_is = |e: &Event| matches!(e, Event::Paste(_) | Event::AccessKitActionRequest(_)) || matches!(e, Event::Ime(ImeEvent::Preedit { text, .. }) if !text.is_empty());
+            let cut = |e: &Event| matches!(e, Event::Cut | Event::Ime(_) | Event::Key { key: Key::Backspace | Key::Delete, pressed: true, .. });
+            (i.events.iter().any(as_is), i.events.iter().any(cut))
+        });
+        typing.auto_close = a.cfg.auto_close_pairs && !as_is && !self.read_only;
+        typing.surround = !cut;
         let (lang, cache, wrap, read_only) = (self.lang, &mut self.cache, a.cfg.word_wrap, self.read_only);
-        let original = read_only.then(|| text.clone());
+        let original = read_only.then(|| typing.text.clone());
         let mut layouter = |ui: &Ui, buf: &dyn TextBuffer, width: f32| {
             let mut job = Self::layout(cache, buf.as_str(), lang, a.theme, a.cfg);
             job.wrap.max_width = if wrap { width } else { f32::INFINITY };
@@ -446,7 +466,7 @@ impl Document {
             .show(ui, |ui| {
                 let mut width = view.width();
                 if !wrap {
-                    width = width.max(layouter(ui, &text, f32::INFINITY).size().x + gutter + 80.0);
+                    width = width.max(layouter(ui, &typing, f32::INFINITY).size().x + gutter + 80.0);
                 }
                 ui.set_min_width(width);
                 ui.set_max_width(width);
@@ -455,7 +475,7 @@ impl Document {
                     .horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.add_space(gutter);
-                        TextEdit::multiline(&mut text)
+                        TextEdit::multiline(&mut typing)
                             .id(id)
                             .layouter(&mut layouter)
                             .frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 12, top: 6, bottom: 6 }))
@@ -476,6 +496,7 @@ impl Document {
                 }
                 (o, under, hl)
             });
+        let wrapped = typing.wrapped;
         if let Some(t) = original {
             text = t;
         }
@@ -487,6 +508,15 @@ impl Document {
         }
         if let Some(r) = o.state.cursor.char_range() {
             self.sel = (r.secondary.index.0.min(self.chars), r.primary.index.0.min(self.chars));
+        }
+        // Once the caret leaves a pair, its closing char is ordinary text.
+        let (s, e) = self.sel;
+        pairs.retain(|p| p.0 < s.min(e) && s.max(e) <= p.1);
+        self.pairs = pairs;
+        self.pairs_version = self.version;
+        if let Some(sel) = wrapped {
+            self.select(sel, false);
+            ui.ctx().request_repaint();
         }
         if let Some(sel) = arrive {
             place(ui, sel);

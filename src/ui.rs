@@ -1126,6 +1126,7 @@ impl App {
         ui.checkbox(&mut s.editor.insert_spaces, "Indent with spaces");
         ui.checkbox(&mut s.editor.word_wrap, "Wrap long lines");
         ui.checkbox(&mut s.editor.line_numbers, "Show line numbers");
+        ui.checkbox(&mut s.editor.auto_close_pairs, "Close brackets and quotes automatically");
         ui.checkbox(&mut s.editor.format_on_save, "Format on save");
         head(ui, "Terminal");
         num(ui, "Terminal font size", &mut s.terminal.font_size, 8.0..=72.0);

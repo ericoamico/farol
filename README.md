@@ -6,6 +6,7 @@ A native code editor written in Rust. No browser engine inside: the interface is
 
 - Finds a language server when you open a known file type, and downloads one if you have none
 - Integrated terminal that screen readers can follow, with its output available as plain text
+- Brackets and quotes close themselves while you type
 - Everything works from the keyboard, and every command below can be remapped
 - Dark, light and high contrast themes, zoom, and the Atkinson Hyperlegible fonts
 
@@ -14,11 +15,11 @@ A native code editor written in Rust. No browser engine inside: the interface is
 Linux (Debian, Ubuntu and derivatives):
 
 ```bash
-sudo apt install ./farol_0.1.0_amd64.deb
+sudo apt install ./farol_0.2.0_amd64.deb
 ```
 
-Windows: run `farol-0.1.0-setup.exe`. It installs for your user only and needs no administrator rights.
-The setup is not signed, so SmartScreen may ask you to confirm. `farol-0.1.0-portable.exe` runs without installing.
+Windows: run `farol-0.2.0-setup.exe`. It installs for your user only and needs no administrator rights.
+The setup is not signed, so SmartScreen may ask you to confirm. `farol-0.2.0-portable.exe` runs without installing.
 
 ## Language servers
 
@@ -63,6 +64,14 @@ A language server runs code and may load plugins from the folder you open, so op
 
 `Ctrl+,` opens the settings page and `Ctrl+Shift+,` opens `settings.json`, found at
 `~/.config/farol/settings.json` or `%APPDATA%\farol\settings.json`.
+
+## Brackets and quotes
+
+Typing `(`, `[`, `{`, `"`, `'` or a backtick adds the closing one, where the language uses it. Typing the closing
+one steps over it, and Backspace in an empty pair removes both. With text selected, the pair goes around it.
+Enter between `{` and `}` opens an indented block.
+
+Turn this off in Settings, or with `"autoClosePairs": false` under `"editor"` in `settings.json`.
 
 ## Shortcuts
 

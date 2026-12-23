@@ -1931,11 +1931,6 @@ impl App {
                 }
                 true
             }
-            Key::Enter if !m.any() && !d.read_only => {
-                let t = ops::newline_indent(&d.text, d.sel, &d.indent_unit(), d.lang.id);
-                // A lone newline is ignored as text, so let the widget handle that case.
-                if t == "\n" { false } else { events.push(Event::Text(t)); true }
-            }
             Key::Tab if !m.ctrl && !m.alt && !self.settings.editor.tab_moves_focus => {
                 if d.read_only {
                     return true;
