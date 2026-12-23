@@ -1,0 +1,30 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+      - run: cargo build --release
+      - run: packaging/linux/build-deb.sh target/release/farol
+      - uses: actions/upload-artifact@v4
+        with: { name: farol-linux, path: dist/*.deb }
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+      - run: cargo build --release
+      - run: choco install nsis -y --no-progress
+      - shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          mkdir dist
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "-DVERSION=$v" "-DEXE=$pwd\target\release\farol.exe" "-DOUT=$pwd\dist\farol-$v-setup.exe" packaging\windows\farol.nsi
+      - uses: actions/upload-artifact@v4
+        with: { name: farol-windows, path: dist/*.exe }
