@@ -1,0 +1,47 @@
+# Publishes the version in Cargo.toml. Started by hand: Actions, Release, Run workflow.
+# The text comes from release-notes/<version>.md.
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: release
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ ! -f "release-notes/$v.md" ]; then
+            echo "::error::release-notes/$v.md is missing"; exit 1
+          fi
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "v$v" <<< "$tags"; then
+            echo "::error::v$v is already released. Raise the version in Cargo.toml first."; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+  build:
+    needs: check
+    uses: ./.github/workflows/build.yml
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          (cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release create "v$VERSION" files/* --target "$GITHUB_SHA" --title "Farol $VERSION" --notes-file "release-notes/$VERSION.md"

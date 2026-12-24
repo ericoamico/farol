@@ -1,0 +1,3 @@
+# Without this the Windows program needs the Visual C++ runtime to be installed.
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-C", "target-feature=+crt-static"]

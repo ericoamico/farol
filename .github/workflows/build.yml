@@ -2,18 +2,22 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+  workflow_call: # used by release.yml
+permissions:
+  contents: read
 jobs:
   linux:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - run: cargo test
-      - run: cargo build --release
-      - run: packaging/linux/build-deb.sh target/release/farol
+      # Zig links against an old C library, so the package also runs on older systems.
+      - run: pip3 install --user cargo-zigbuild==0.25.1 ziglang==0.17.1
+      - run: cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
+      - run: packaging/linux/build-deb.sh target/x86_64-unknown-linux-gnu/release/farol
       - uses: actions/upload-artifact@v4
-        with: { name: farol-linux, path: dist/*.deb }
+        with: { name: farol-linux, path: dist/*.deb, if-no-files-found: error }
   windows:
     runs-on: windows-latest
     steps:
@@ -26,5 +30,7 @@ jobs:
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
           mkdir dist
           & "C:\Program Files (x86)\NSIS\makensis.exe" "-DVERSION=$v" "-DEXE=$pwd\target\release\farol.exe" "-DOUT=$pwd\dist\farol-$v-setup.exe" packaging\windows\farol.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy target\release\farol.exe "dist\farol-$v-portable.exe"
       - uses: actions/upload-artifact@v4
-        with: { name: farol-windows, path: dist/*.exe }
+        with: { name: farol-windows, path: dist/*.exe, if-no-files-found: error }

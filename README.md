@@ -202,6 +202,9 @@ packaging/linux/build-deb.sh target/release/farol
 
 On Windows, build with `cargo build --release` and make the setup with NSIS using
 `packaging/windows/farol.nsi` (the command is at the top of the file). `.github/workflows/build.yml` does both.
+
+To publish a version, set it in `Cargo.toml`, write `release-notes/<version>.md`, push to `main`, and start the
+Release workflow from the Actions tab. It tests, builds and publishes the packages.
 `cargo test -- --ignored` also downloads and checks the real language servers.
 
 ## License
