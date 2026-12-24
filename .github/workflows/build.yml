@@ -16,6 +16,14 @@ jobs:
       - run: pip3 install --user cargo-zigbuild==0.25.1 ziglang==0.17.1
       - run: cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
       - run: packaging/linux/build-deb.sh target/x86_64-unknown-linux-gnu/release/farol
+      - name: Install the package and check it
+        run: |
+          dpkg-deb -f dist/*.deb Version Depends
+          need=$(dpkg-deb -f dist/*.deb Depends | sed -n 's/.*libc6 (>= \([0-9.]*\)).*/\1/p')
+          dpkg --compare-versions "$need" le 2.31
+          sudo apt-get update -q
+          sudo apt-get install -y ./dist/*.deb
+          test "$(farol --version)" = "Farol $(dpkg-deb -f dist/*.deb Version)"
       - uses: actions/upload-artifact@v4
         with: { name: farol-linux, path: dist/*.deb, if-no-files-found: error }
   windows:
@@ -32,5 +40,15 @@ jobs:
           & "C:\Program Files (x86)\NSIS\makensis.exe" "-DVERSION=$v" "-DEXE=$pwd\target\release\farol.exe" "-DOUT=$pwd\dist\farol-$v-setup.exe" packaging\windows\farol.nsi
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           copy target\release\farol.exe "dist\farol-$v-portable.exe"
+      - name: Install the program and check it
+        shell: pwsh
+        run: |
+          $setup = Start-Process (Get-Item dist\*-setup.exe) /S -Wait -PassThru
+          if ($setup.ExitCode) { throw "setup failed: $($setup.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\Farol\farol.exe"
+          $run = Start-Process $exe --version -Wait -PassThru
+          if ($run.ExitCode) { throw "farol failed: $($run.ExitCode)" }
+          if (Select-String -Path $exe -Pattern 'VCRUNTIME140' -Quiet) { throw "needs the Visual C++ runtime" }
+          echo "installed and started"
       - uses: actions/upload-artifact@v4
         with: { name: farol-windows, path: dist/*.exe, if-no-files-found: error }
