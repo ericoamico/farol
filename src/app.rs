@@ -148,14 +148,30 @@ pub struct CompletionItem {
     pub label: String,
     pub detail: String,
     pub kind: &'static str,
+    /// Tells equal items apart, and stays the same when the server sends the list again.
+    pub nth: usize,
     filter: String,
     raw: Value,
+}
+
+impl CompletionItem {
+    /// What a screen reader says.
+    pub fn spoken(&self) -> String {
+        format!("{}, {}{}{}", self.label, self.kind, if self.detail.is_empty() { "" } else { ", " }, self.detail)
+    }
+
+    fn same(&self, o: &Self) -> bool {
+        (&self.label, &self.detail, self.kind, self.nth) == (&o.label, &o.detail, o.kind, o.nth)
+    }
 }
 
 pub struct Completion {
     pub items: Vec<CompletionItem>,
     pub shown: Vec<usize>,
     pub selected: usize,
+    /// Screen readers are on the list: it was asked for, or an arrow key was used. A list that
+    /// opened by itself is only announced, so they keep following what is typed.
+    pub entered: bool,
     start: usize,
     asked_at: usize,
     incomplete: bool,
@@ -953,7 +969,7 @@ impl App {
             }
         };
         match ask {
-            Ask::Completion { path, seq } if seq == self.lsp_seq && here == Some(path.clone()) => self.show_completion(v),
+            Ask::Completion { path, seq, explicit } if seq == self.lsp_seq && here == Some(path.clone()) => self.show_completion(v, explicit),
             Ask::ResolveCompletion { path, before_line } => {
                 if let Some(d) = self.docs.iter_mut().find(|d| d.path.as_ref() == Some(&path)) {
                     // Imports go above the cursor. Anything else may no longer line up.
@@ -1102,11 +1118,11 @@ impl App {
         let path = d.path.clone().unwrap_or_default();
         if let Some((key, params)) = self.lsp_position_at(ch, "completionProvider", what) {
             self.lsp_seq += 1;
-            self.lsp.request(&key, "textDocument/completion", params, Ask::Completion { path, seq: self.lsp_seq });
+            self.lsp.request(&key, "textDocument/completion", params, Ask::Completion { path, seq: self.lsp_seq, explicit });
         }
     }
 
-    fn show_completion(&mut self, v: Value) {
+    fn show_completion(&mut self, v: Value, explicit: bool) {
         let incomplete = v["isIncomplete"].as_bool().unwrap_or(false);
         let raw = v.as_array().or(v["items"].as_array()).cloned().unwrap_or_default();
         let Some(d) = self.doc() else { return };
@@ -1119,19 +1135,38 @@ impl App {
                 let sort = r["sortText"].as_str().unwrap_or(&label).to_string();
                 let filter = r["filterText"].as_str().unwrap_or(&label).to_string();
                 let detail = r["detail"].as_str().or(r["labelDetails"]["description"].as_str()).unwrap_or("").replace('\n', " ");
-                (sort, CompletionItem { label, detail, kind: kind_name(r["kind"].as_u64().unwrap_or(1)), filter, raw: r })
+                (sort, CompletionItem { label, detail, kind: kind_name(r["kind"].as_u64().unwrap_or(1)), nth: 0, filter, raw: r })
             })
             .collect();
         items.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut seen = HashMap::new();
+        for (_, it) in &mut items {
+            let n = seen.entry((it.label.clone(), it.detail.clone(), it.kind)).or_insert(0);
+            it.nth = *n;
+            *n += 1;
+        }
+        let old = self.completion.take();
         self.completion = Some(Completion {
             items: items.into_iter().map(|i| i.1).collect(),
             shown: vec![],
             selected: 0,
+            entered: explicit || old.as_ref().is_some_and(|o| o.entered),
             start,
             asked_at: caret,
             incomplete,
         });
         self.filter_completion();
+        // A late answer must not move the choice made with the arrows meanwhile.
+        if let (Some(o), Some(c)) = (old.filter(|o| o.selected > 0), &mut self.completion)
+            && let Some(at) = c.shown.iter().position(|&i| c.items[i].same(&o.items[o.shown[o.selected]]))
+        {
+            c.selected = at;
+        }
+        if self.completion.is_some() {
+            self.say_completion();
+        } else if explicit {
+            self.say("No suggestions");
+        }
     }
 
     fn filter_completion(&mut self) {
@@ -1163,15 +1198,14 @@ impl App {
         c.selected = 0;
         if c.shown.is_empty() {
             self.completion = None;
-        } else {
-            self.say_completion();
         }
     }
 
+    /// Once screen readers are on the list they read each item themselves.
     fn say_completion(&mut self) {
-        if let Some(c) = &self.completion {
+        if let Some(c) = self.completion.as_ref().filter(|c| !c.entered) {
             let it = &c.items[c.shown[c.selected]];
-            let s = format!("{}, {}, {} of {}", it.label, it.kind, c.selected + 1, c.shown.len());
+            let s = format!("{}, {} of {}", it.spoken(), c.selected + 1, c.shown.len());
             self.say(s);
         }
     }
@@ -2136,10 +2170,14 @@ impl App {
         } else if let Some(c) = &mut self.completion {
             match k {
                 PopupKey::Accept => self.accept_completion(None),
-                PopupKey::Cancel => self.completion = None,
+                PopupKey::Cancel => {
+                    self.completion = None;
+                    self.lsp_seq += 1; // an answer still on its way must not reopen it
+                    self.focus = Some(Focus::Editor);
+                }
                 _ => {
                     c.selected = step(c.selected, c.shown.len());
-                    self.say_completion();
+                    c.entered = true;
                 }
             }
         }
@@ -2203,6 +2241,8 @@ impl App {
                 self.filter_completion();
                 if again && self.completion.is_some() {
                     self.request_completion(false);
+                } else {
+                    self.say_completion();
                 }
             }
             if self.completion.is_none()

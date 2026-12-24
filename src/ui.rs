@@ -528,7 +528,7 @@ impl App {
         };
         let out = self.docs[i].show(ui, args);
         self.after_editor(&out);
-        self.completion_ui(ui.ctx(), out.caret);
+        self.completion_ui(ui.ctx(), out.caret, out.focused);
         self.hover_ui(ui.ctx(), out.caret);
     }
 
@@ -588,8 +588,10 @@ impl App {
         });
     }
 
-    fn completion_ui(&mut self, ctx: &Context, caret: Rect) {
-        let Some(c) = &self.completion else { return };
+    /// The list of suggestions. The keyboard stays in the editor so typing narrows the list, while
+    /// the chosen row is the editor's active item, which is where screen readers put their focus.
+    fn completion_ui(&mut self, ctx: &Context, caret: Rect, focused: bool) {
+        let (Some(c), Some(editor)) = (&self.completion, self.doc().map(|d| d.widget_id())) else { return };
         let t = &self.theme;
         let mut pick = None;
         const ROWS: usize = 9;
@@ -601,10 +603,17 @@ impl App {
         egui::Area::new(Id::unique("completion")).order(egui::Order::Foreground).pivot(pivot).fixed_pos(pos).show(ctx, |ui| {
             Frame::popup(ui.style()).inner_margin(4.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let list = Id::unique("completion-list");
+                let area = Rect::from_min_size(ui.cursor().min, vec2(460.0, n as f32 * h));
+                ui.interact(area, list, egui::Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::ListBox, true, "Suggestions"));
+                ui.ctx().accesskit_node_builder(list, |n| n.set_size_of_set(c.shown.len()));
+                let mut rows = ui.new_child(egui::UiBuilder::new().id_salt(list).max_rect(area).accessibility_parent(list));
+                ui.allocate_rect(area, egui::Sense::hover());
+                let ui = &mut rows;
                 for (row, &i) in c.shown.iter().enumerate().skip(first).take(ROWS) {
                     let it = &c.items[i];
                     let (rect, _) = ui.allocate_exact_size(vec2(460.0, h), egui::Sense::hover());
-                    let r = ui.interact(rect, Id::unique(("completion", row)), egui::Sense::CLICK);
+                    let r = ui.interact(rect, Id::unique(("completion", &it.label, &it.detail, it.kind, it.nth)), egui::Sense::CLICK);
                     if row == c.selected {
                         ui.painter().rect_filled(rect, 3.0, t.selection);
                         ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(3.0, h)), 1.0, t.accent);
@@ -614,7 +623,14 @@ impl App {
                     let info = if it.detail.is_empty() { it.kind } else { &it.detail };
                     let right = Rect::from_min_max(pos2(rect.left() + 270.0, rect.top()), rect.max - vec2(8.0, 0.0));
                     elide(ui, right, info, FontId::proportional(13.0), if row == c.selected { t.text } else { t.weak });
-                    r.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, row == c.selected, format!("{}, {info}", it.label)));
+                    r.widget_info(|| WidgetInfo::labeled(Role::ListBoxOption, true, it.spoken()));
+                    ui.ctx().accesskit_node_builder(r.id, |n| {
+                        n.set_selected(row == c.selected);
+                        n.set_position_in_set(row); // from zero
+                    });
+                    if row == c.selected && c.entered && focused {
+                        ui.ctx().accesskit_node_builder(editor, |n| n.set_active_descendant(r.id.accesskit_id()));
+                    }
                     if r.clicked() {
                         pick = Some(row);
                     }

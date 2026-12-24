@@ -47,7 +47,7 @@ enum Msg {
 #[derive(Clone, Debug)]
 pub enum Ask {
     Initialize,
-    Completion { path: PathBuf, seq: u64 },
+    Completion { path: PathBuf, seq: u64, explicit: bool },
     ResolveCompletion { path: PathBuf, before_line: usize },
     Hover { path: PathBuf, seq: u64, explicit: bool },
     Definition,

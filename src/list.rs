@@ -56,6 +56,7 @@ impl List<'_> {
         let area = ui.available_rect_before_wrap();
         let host = ui.interact(area, self.id, Sense::focusable_noninteractive());
         host.widget_info(|| WidgetInfo::labeled(if self.tree { Role::Tree } else { Role::ListBox }, true, self.label));
+        ui.ctx().accesskit_node_builder(self.id, |n| n.set_size_of_set(self.count));
         out.focused = host.has_focus();
         if self.count == 0 {
             return out;
@@ -137,10 +138,10 @@ impl List<'_> {
                     }
                 }
                 let row = info(i);
-                resp.widget_info(|| WidgetInfo::selected(if self.tree { Role::TreeItem } else { Role::ListBoxOption }, true, selected, &row.label));
+                resp.widget_info(|| WidgetInfo::labeled(if self.tree { Role::TreeItem } else { Role::ListBoxOption }, true, &row.label));
                 ui.ctx().accesskit_node_builder(resp.id, |n| {
-                    n.set_position_in_set(i + 1);
-                    n.set_size_of_set(self.count);
+                    n.set_selected(selected);
+                    n.set_position_in_set(i); // from zero
                     if self.tree {
                         n.set_level(row.level + 1);
                         if let Some(e) = row.expanded {

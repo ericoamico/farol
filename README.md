@@ -15,11 +15,11 @@ A native code editor written in Rust. No browser engine inside: the interface is
 Linux (Debian, Ubuntu and derivatives):
 
 ```bash
-sudo apt install ./farol_0.2.0_amd64.deb
+sudo apt install ./farol_0.3.0_amd64.deb
 ```
 
-Windows: run `farol-0.2.0-setup.exe`. It installs for your user only and needs no administrator rights.
-The setup is not signed, so SmartScreen may ask you to confirm. `farol-0.2.0-portable.exe` runs without installing.
+Windows: run `farol-0.3.0-setup.exe`. It installs for your user only and needs no administrator rights.
+The setup is not signed, so SmartScreen may ask you to confirm. `farol-0.3.0-portable.exe` runs without installing.
 
 ## Language servers
 
@@ -56,6 +56,7 @@ A language server runs code and may load plugins from the folder you open, so op
 - `F6` moves between file tree, editor and bottom panel; `F10` opens the menu bar.
 - `Ctrl+M` makes Tab move focus instead of indenting.
 - `F8` goes to the next problem and reads it. Moving onto a line with a problem reads it too.
+- Suggestions open in a list at the cursor, and screen readers follow the arrow keys through it. See [Suggestions](#suggestions).
 - `Ctrl+I` reads the type and documentation of the symbol at the cursor.
 - `Ctrl+Shift+R` opens the terminal output as text you can review line by line.
 - Status messages and new terminal output are announced. Both can be turned off in Settings.
@@ -64,6 +65,20 @@ A language server runs code and may load plugins from the folder you open, so op
 
 `Ctrl+,` opens the settings page and `Ctrl+Shift+,` opens `settings.json`, found at
 `~/.config/farol/settings.json` or `%APPDATA%\farol\settings.json`.
+
+## Suggestions
+
+With a language server running, a list of methods, functions and other names opens at the cursor while you type,
+or when you press `Ctrl+Space`.
+
+| Key | What it does |
+|---|---|
+| `Up`, `Down`, `Page Up`, `Page Down` | Move through the list |
+| `Enter` or `Tab` | Insert the selected item |
+| `Escape` | Close the list and go back to the editor |
+
+Typing more letters narrows the list. When the list opens by itself, its first item is announced and the screen reader
+stays in the editor. It moves to the list when you press one of the arrow keys, or right away with `Ctrl+Space`.
 
 ## Brackets and quotes
 
