@@ -1,5 +1,6 @@
 //! An open file and the editor widget that shows it.
 
+use crate::ai::Ghost;
 use crate::highlight::{self, Kind};
 use crate::lang::Lang;
 use crate::ops::{self, Sel};
@@ -106,6 +107,8 @@ pub struct EditorArgs<'a> {
     pub matches: &'a [Sel],
     pub current_match: Option<usize>,
     pub diags: &'a [Diag],
+    /// Suggested text, drawn at the caret.
+    pub ghost: Option<&'a Ghost>,
 }
 
 const MAX_FILE: u64 = 50 << 20;
@@ -592,6 +595,10 @@ impl Document {
             }
         }
 
+        if let Some(ghost) = a.ghost.filter(|g| same && !read_only && g.fits(self)) {
+            self.draw_ghost(&painter, &ghost.text, caret, origin.x, &a);
+        }
+
         // The gutter stays put when scrolling sideways.
         let strip = Rect::from_min_max(clip.min, pos2(clip.left() + gutter - 8.0, clip.bottom()));
         painter.rect_filled(strip, 0.0, a.theme.bg);
@@ -627,6 +634,45 @@ impl Document {
         });
         let ctrl_click = hover.filter(|_| o.response.clicked() && ui.input(|i| i.modifiers.command));
         EditorOut { changed, focused, caret, hover, ctrl_click, page_rows: ((clip.height() / line_h) as usize).max(2) - 1 }
+    }
+
+    /// At the end of a line the suggestion starts right at the caret. Lines that would cover
+    /// code go in a box, which in the middle of a line shows how that line would end up.
+    fn draw_ghost(&self, p: &egui::Painter, ghost: &str, caret: Rect, left: f32, a: &EditorArgs) {
+        const ROWS: usize = 12;
+        let t = a.theme;
+        let mut plain = TextFormat::simple(FontId::new(a.cfg.font_size, FontFamily::Monospace), t.weak);
+        plain.line_height = Some((a.cfg.font_size * 1.5).round());
+        plain.valign = egui::Align::Center;
+        // Italic, so that color isn't the only difference from the text of the file.
+        let new = TextFormat { italics: true, ..plain.clone() };
+        let at = self.byte(self.sel.1);
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        let mut lines = ghost.split('\n').peekable();
+        if self.text[at..].is_empty() || self.text[at..].starts_with('\n') {
+            let first = LayoutJob::single_section(lines.next().unwrap_or("").to_string(), new.clone());
+            p.galley(caret.left_top(), p.layout_job(first), t.weak);
+        } else {
+            let line = self.line_of(self.sel.1);
+            job.append(&self.text[self.lines[line].1..at], 0.0, TextFormat { color: t.text, ..plain.clone() });
+        }
+        if lines.peek().is_none() {
+            return;
+        }
+        let rows: Vec<&str> = lines.collect();
+        job.append(&rows[..rows.len().min(ROWS)].join("\n"), 0.0, new);
+        if rows.len() > ROWS {
+            job.append(&format!("\n… {} more lines", rows.len() - ROWS), 0.0, plain);
+        }
+        let g = p.layout_job(job);
+        let size = g.size() + vec2(16.0, 8.0);
+        let clip = p.clip_rect();
+        let above = caret.bottom() + size.y > clip.bottom() && caret.top() - size.y > clip.top();
+        let y = if above { caret.top() - size.y - 2.0 } else { caret.bottom() + 2.0 };
+        let r = Rect::from_min_size(pos2(left - 8.0, y), size);
+        p.rect(r, 3.0, t.panel, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+        p.galley(r.min + vec2(8.0, 4.0), g, t.weak);
     }
 
     /// The bracket next to the caret and its partner.

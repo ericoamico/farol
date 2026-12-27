@@ -7,7 +7,7 @@ use crate::list::{List, Row};
 use crate::lsp::Status;
 use crate::search::Place;
 use crate::servers::SERVERS;
-use crate::settings::ThemeName;
+use crate::settings::{AiProvider, ThemeName};
 use crate::terminal;
 use crate::theme::Theme;
 use egui::accesskit::{Live, Role};
@@ -250,6 +250,17 @@ impl App {
                 let text: String = text.chars().take(48).collect();
                 let col = if matches!(s.status, Status::Failed(_)) { t.error } else { t.weak };
                 ui.label(RichText::new(text).small().color(col)).on_hover_text(s.status.text(s.def.name));
+            }
+            if self.settings.ai_completion.enabled {
+                let (text, col) = match () {
+                    _ if self.ai.is_paused() => ("AI paused", t.error),
+                    _ if self.ai.running > 0 => ("AI working…", t.weak),
+                    _ => ("AI on", t.weak),
+                };
+                let r = ui.label(RichText::new(text).small().color(col));
+                if let Some(e) = &self.ai.told {
+                    r.on_hover_text(e);
+                }
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 // Repeating a message must still count as a change, hence the odd/even space.
@@ -525,6 +536,7 @@ impl App {
             matches: if self.find.open { &self.find.matches } else { &[] },
             current_match: self.find.current,
             diags,
+            ghost: self.ai.ghost.as_ref(),
         };
         let out = self.docs[i].show(ui, args);
         self.after_editor(&out);
@@ -1059,7 +1071,7 @@ impl App {
                 });
             });
             ui.horizontal(|ui| {
-                for (k, l) in [(SettingsTab::General, "General"), (SettingsTab::Servers, "Language servers"), (SettingsTab::Shortcuts, "Keyboard shortcuts")] {
+                for (k, l) in [(SettingsTab::General, "General"), (SettingsTab::Servers, "Language servers"), (SettingsTab::Ai, "AI suggestions"), (SettingsTab::Shortcuts, "Keyboard shortcuts")] {
                     let r = tab(ui, &t, l, on == k);
                     if on == k {
                         ui.data_mut(|d| d.insert_temp(settings_id(), r.id));
@@ -1078,6 +1090,7 @@ impl App {
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match on {
                 SettingsTab::General => self.general_ui(ui),
                 SettingsTab::Servers => self.servers_ui(ui),
+                SettingsTab::Ai => self.ai_ui(ui),
                 SettingsTab::Shortcuts => self.shortcuts_ui(ui),
             });
         });
@@ -1103,24 +1116,6 @@ impl App {
                 name(ui, &r, label);
             });
         };
-        let text = |ui: &mut Ui, label: &str, hint: &str, v: &mut String| {
-            ui.horizontal(|ui| {
-                let l = side_label(ui, 210.0, label);
-                let id = Id::unique(("setting", label));
-                let mut draft = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| v.clone());
-                let r = ui.add(TextEdit::singleline(&mut draft).hint_text(hint).desired_width(260.0)).labelled_by(l.id);
-                name(ui, &r, label);
-                // Applied when leaving the field, not on every letter.
-                if r.has_focus() {
-                    ui.data_mut(|d| d.insert_temp(id, draft));
-                } else {
-                    if r.lost_focus() {
-                        *v = draft;
-                    }
-                    ui.data_mut(|d| d.remove_temp::<String>(id));
-                }
-            });
-        };
         let head = |ui: &mut Ui, s: &str| {
             ui.add_space(12.0);
             ui.label(strong(s).size(17.0));
@@ -1137,7 +1132,7 @@ impl App {
         s.zoom = (pct / 10.0).round() / 10.0;
         head(ui, "Editor");
         num(ui, "Font size", &mut s.editor.font_size, 8.0..=72.0);
-        text(ui, "Font", "Atkinson Hyperlegible Mono", &mut s.editor.font_family);
+        text_setting(ui, "Font", "Atkinson Hyperlegible Mono", &mut s.editor.font_family);
         int(ui, "Tab size", &mut s.editor.tab_size, 1..=16);
         ui.checkbox(&mut s.editor.insert_spaces, "Indent with spaces");
         ui.checkbox(&mut s.editor.word_wrap, "Wrap long lines");
@@ -1146,12 +1141,13 @@ impl App {
         ui.checkbox(&mut s.editor.format_on_save, "Format on save");
         head(ui, "Terminal");
         num(ui, "Terminal font size", &mut s.terminal.font_size, 8.0..=72.0);
-        text(ui, "Shell", "System default", &mut s.terminal.shell);
+        text_setting(ui, "Shell", "System default", &mut s.terminal.shell);
         int(ui, "Lines of history", &mut s.terminal.scrollback_lines, 100..=100_000);
         head(ui, "Accessibility");
         ui.checkbox(&mut s.editor.tab_moves_focus, "Tab moves focus instead of indenting");
         ui.checkbox(&mut s.accessibility.announce_problems, "Announce errors and warnings when moving to their line");
         ui.checkbox(&mut s.accessibility.announce_terminal_output, "Announce new terminal output");
+        ui.checkbox(&mut s.accessibility.announce_ai_suggestions, "Announce AI suggestions that appear while typing");
         ui.checkbox(&mut s.accessibility.reduce_motion, "Reduce motion");
         ui.add_space(20.0);
         if s != self.settings {
@@ -1192,6 +1188,84 @@ impl App {
             self.settings = s;
             self.store_settings();
             self.restart_servers(false);
+        }
+    }
+
+    fn ai_ui(&mut self, ui: &mut Ui) {
+        let t = self.theme.clone();
+        let mut s = self.settings.clone();
+        let c = &mut s.ai_completion;
+        let note = |ui: &mut Ui, s: String| ui.add(egui::Label::new(RichText::new(s).small().color(t.weak)).wrap());
+        ui.add_space(8.0);
+        ui.checkbox(&mut c.enabled, "Suggest code with AI");
+        note(ui, "While this is on, the code around the cursor is sent to the service you choose, which may charge for it. Files that usually hold passwords or keys, such as .env, are not sent.".into());
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            side_label(ui, 210.0, "Service");
+            for p in AiProvider::ALL {
+                if ui.radio_value(&mut c.provider, p, p.label()).changed() {
+                    c.model.clear(); // each service has its own models
+                    self.ai.draft.clear();
+                }
+            }
+        });
+        let p = c.provider;
+        if p == AiProvider::Custom {
+            text_setting(ui, "Address", "http://localhost:11434/v1", &mut c.url);
+            note(ui, "Any service with an OpenAI-style chat API, such as Ollama, OpenRouter or Mistral. Services on your own computer usually need no key.".into());
+        }
+        let mut key = None;
+        ui.horizontal(|ui| {
+            let l = side_label(ui, 210.0, "API key");
+            let saved = self.ai.keys.saved(p);
+            let hint = if saved { "Saved. Type to replace it" } else { "Paste your key" };
+            let r = ui.add(TextEdit::singleline(&mut self.ai.draft).password(true).hint_text(hint).desired_width(260.0)).labelled_by(l.id);
+            name(ui, &r, if saved { "API key, saved" } else { "API key" });
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if (ui.button("Save key").clicked() || enter) && !self.ai.draft.trim().is_empty() {
+                key = Some(std::mem::take(&mut self.ai.draft));
+            }
+            if saved && ui.button("Remove key").clicked() {
+                key = Some(String::new());
+            }
+        });
+        if !self.ai.keys.saved(p)
+            && let Some(v) = p.env_var()
+        {
+            note(ui, if self.ai.keys.get(p).is_some() { format!("Using the key in the {v} environment variable.") } else { format!("The {v} environment variable also works.") });
+        }
+        note(ui, format!("Keys are kept as plain text in {}.", crate::ai::keys_path().display()));
+        text_setting(ui, "Model", if p == AiProvider::Custom { "Name of the model" } else { p.default_model() }, &mut c.model);
+        ui.add_space(8.0);
+        ui.checkbox(&mut c.automatic, "Suggest when I pause typing");
+        ui.horizontal(|ui| {
+            let l = side_label(ui, 210.0, "Pause (milliseconds)");
+            let r = ui.add(egui::DragValue::new(&mut c.delay_ms).range(100..=5000)).labelled_by(l.id);
+            name(ui, &r, "Pause (milliseconds)");
+        });
+        ui.checkbox(&mut c.open_files, "Also send the start of other open files in the same language");
+        ui.checkbox(&mut s.accessibility.announce_ai_suggestions, "Announce suggestions that appear while typing");
+        let label = |c| self.keymap.label(c);
+        note(ui, format!("Tab or {} inserts the suggestion and Escape dismisses it. {} asks for one, or reads all of the one shown.", label(Cmd::AiAccept), label(Cmd::AiComplete)));
+        ui.add_space(10.0);
+        let test = ui.button("Test connection").clicked();
+        ui.add_space(20.0);
+        if s != self.settings {
+            self.settings = s;
+            self.ai.dismiss();
+            self.store_settings();
+        }
+        if let Some(k) = key {
+            match self.ai.keys.set(p, &k) {
+                Ok(()) => {
+                    (self.ai.paused, self.ai.told) = (None, None);
+                    self.say(if k.is_empty() { "Key removed" } else { "Key saved" });
+                }
+                Err(e) => self.fail(format!("Could not save the key: {e}")),
+            }
+        }
+        if test {
+            self.test_ai();
         }
     }
 
@@ -1253,6 +1327,26 @@ impl App {
         }
         ui.add_space(20.0);
     }
+}
+
+/// A text setting, applied when leaving the field.
+fn text_setting(ui: &mut Ui, label: &str, hint: &str, v: &mut String) {
+    ui.horizontal(|ui| {
+        let l = side_label(ui, 210.0, label);
+        let id = Id::unique(("setting", label));
+        let mut draft = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| v.clone());
+        let r = ui.add(TextEdit::singleline(&mut draft).hint_text(hint).desired_width(260.0)).labelled_by(l.id);
+        name(ui, &r, label);
+        // Applied when leaving the field, not on every letter.
+        if r.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, draft));
+        } else {
+            if r.lost_focus() {
+                *v = draft;
+            }
+            ui.data_mut(|d| d.remove_temp::<String>(id));
+        }
+    });
 }
 
 /// A label in a column of fixed width.

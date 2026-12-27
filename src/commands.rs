@@ -62,6 +62,9 @@ commands! {
     PreviousFile, "go.previousOpenFile", "Go", "Previous open file", "Ctrl+Shift+Tab", false;
 
     Complete, "code.complete", "Code", "Suggest completions", "Ctrl+Space", false;
+    AiComplete, "code.aiSuggest", "Code", "Ask AI for a suggestion", "Ctrl+Shift+Space", false;
+    AiAccept, "code.aiAccept", "Code", "Insert AI suggestion", "Alt+Enter", false;
+    AiToggle, "code.aiToggle", "Code", "Turn AI suggestions on or off", "", true;
     Hover, "code.hover", "Code", "Describe symbol at cursor", "Ctrl+I", false;
     Rename, "code.rename", "Code", "Rename symbol…", "F2", false;
     Format, "code.format", "Code", "Format file", "Alt+Shift+F", false;

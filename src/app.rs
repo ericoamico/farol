@@ -1,5 +1,6 @@
 //! Application state and behavior. What it looks like is in `ui.rs`.
 
+use crate::ai;
 use crate::commands::{Cmd, Combo, Keymap};
 use crate::document::{Diag, Document, EditorOut};
 use crate::list::ListState;
@@ -31,6 +32,7 @@ pub enum Dock {
 pub enum SettingsTab {
     General,
     Servers,
+    Ai,
     Shortcuts,
 }
 
@@ -51,6 +53,7 @@ pub enum AppEvent {
     PickedFiles(Vec<PathBuf>),
     PickedFolder(PathBuf),
     PickedSave(u64, PathBuf),
+    Ai(ai::Reply),
 }
 
 #[derive(Clone)]
@@ -244,6 +247,7 @@ pub struct App {
     pub hover: Option<HoverBox>,
     pub mouse_hover: Option<MouseHover>,
     pub lsp: Lsp,
+    pub ai: ai::State,
     pub diags: HashMap<PathBuf, Vec<Diag>>,
     pub status: String,
     pub status_error: bool,
@@ -304,6 +308,7 @@ impl App {
             hover: None,
             mouse_hover: None,
             lsp: Lsp::new(ctx.clone()),
+            ai: ai::State::new(),
             diags: HashMap::new(),
             status: String::new(),
             status_error: false,
@@ -382,6 +387,7 @@ impl App {
     pub fn apply_settings(&mut self) {
         self.keymap = Keymap::new(&self.settings.keybindings);
         self.theme = Theme::get(self.settings.theme);
+        (self.ai.paused, self.ai.told) = (None, None);
         let ctx = self.ctx.clone();
         if self.fonts_for.as_ref() != Some(&self.settings.editor.font_family) {
             self.load_fonts();
@@ -508,6 +514,7 @@ impl App {
         self.completion = None;
         self.hover = None;
         self.mouse_hover = None;
+        self.ai.dismiss();
     }
 
     /// Opens a file, or shows it if it's already open. `at` is (line, column) from zero.
@@ -1247,6 +1254,132 @@ impl App {
         self.focus = Some(Focus::Editor);
     }
 
+    // ------------------------------------------------------------ AI suggestions
+
+    fn ask_ai(&mut self, explicit: bool) {
+        self.ai.due = None;
+        let cfg = &self.settings.ai_completion;
+        let Some(d) = self.docs.get(self.active) else { return };
+        let problem = if !cfg.enabled {
+            Some("AI suggestions are off. Turn them on in Settings, AI suggestions".to_string())
+        } else if d.read_only {
+            Some("This file is read only".into())
+        } else if d.path.as_ref().is_some_and(|p| ai::is_secret(p)) {
+            Some("This file may hold passwords or keys, so it is not sent to the AI service".into())
+        } else if d.sel.0 != d.sel.1 {
+            Some("Clear the selection to get an AI suggestion".into())
+        } else {
+            None
+        };
+        let job = match problem.map_or_else(|| ai::Job::check(cfg, &self.ai.keys), Err) {
+            Ok(j) => j.with_code(&self.docs, self.active, self.folder.as_deref(), cfg.open_files),
+            Err(e) if explicit => return self.fail(e),
+            Err(_) => return,
+        };
+        if !explicit {
+            // In the middle of a word there is nothing to add.
+            let next = d.text[d.byte(d.sel.1)..].chars().next();
+            if self.ai.is_paused() || d.text.trim().is_empty() || next.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                return;
+            }
+            if self.ai.running >= 2 {
+                // Requests can't be called back, so don't pile them up on a slow connection.
+                self.ai.due = Some(Instant::now() + Duration::from_millis(200));
+                return;
+            }
+        }
+        let spot = ai::Spot::new(d);
+        if explicit {
+            self.say("Asking for a suggestion…");
+        }
+        self.send_ai(job, ai::Purpose::Suggest { spot, explicit });
+    }
+
+    /// Checks the key, model and address with a request that has no user code in it.
+    pub fn test_ai(&mut self) {
+        match ai::Job::check(&self.settings.ai_completion, &self.ai.keys) {
+            Ok(j) => {
+                self.say("Testing the connection…");
+                self.send_ai(j.with_sample(), ai::Purpose::Test);
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    fn send_ai(&mut self, job: ai::Job, purpose: ai::Purpose) {
+        self.ai.seq += 1;
+        self.ai.running += 1;
+        let (tx, ctx, seq) = (self.tx.clone(), self.ctx.clone(), self.ai.seq);
+        std::thread::spawn(move || {
+            let result = job.run();
+            let _ = tx.send(AppEvent::Ai(ai::Reply { seq, purpose, result }));
+            ctx.request_repaint();
+        });
+    }
+
+    fn on_ai(&mut self, r: ai::Reply) {
+        self.ai.running -= 1;
+        let (spot, explicit) = match r.purpose {
+            ai::Purpose::Suggest { spot, explicit } => (Some(spot), explicit),
+            ai::Purpose::Test => (None, true),
+        };
+        let current = r.seq == self.ai.seq;
+        let text = match r.result {
+            Ok(t) => {
+                (self.ai.paused, self.ai.told) = (None, None);
+                t
+            }
+            Err(e) => {
+                self.ai.paused = Some(e.passing.then(|| Instant::now() + Duration::from_secs(30)));
+                if (explicit && current) || self.ai.told.as_ref() != Some(&e.message) {
+                    self.ai.told = Some(e.message.clone());
+                    self.fail(e.message);
+                }
+                return;
+            }
+        };
+        let Some(spot) = spot else {
+            return self.say(format!("The connection to {} works", self.settings.ai_completion.provider.label()));
+        };
+        if !current || !self.settings.ai_completion.enabled {
+            return;
+        }
+        // Typing may have gone on meanwhile.
+        let ghost = text.map(|t| ai::Ghost::new(spot, t)).and_then(|g| g.follow(self.doc()?));
+        match ghost {
+            Some(g) => {
+                self.ai.due = None;
+                if explicit || self.settings.accessibility.announce_ai_suggestions {
+                    self.say(g.spoken(explicit));
+                }
+                self.ai.ghost = Some(g);
+            }
+            None if explicit => self.say("No AI suggestion"),
+            None => {}
+        }
+    }
+
+    fn accept_ai(&mut self) {
+        let ghost = self.ai.ghost.clone().filter(|g| self.doc().is_some_and(|d| g.fits(d)));
+        self.ai.dismiss();
+        let Some(g) = ghost else { return self.say("There is no AI suggestion to insert") };
+        let d = &mut self.docs[self.active];
+        let at = d.sel.1;
+        let mut text = d.text.clone();
+        text.insert_str(d.byte(at), &g.text);
+        let end = at + g.text.chars().count();
+        d.set_text(&self.ctx, text, (end, end));
+        self.focus = Some(Focus::Editor);
+        self.say("Suggestion inserted");
+    }
+
+    /// Whether Tab inserts the AI suggestion. A list the user has moved into comes first.
+    fn ai_takes_tab(&self) -> bool {
+        !self.settings.editor.tab_moves_focus
+            && self.completion.as_ref().is_none_or(|c| !c.entered && c.selected == 0)
+            && self.ai.ghost.as_ref().zip(self.doc()).is_some_and(|(g, d)| g.fits(d))
+    }
+
     fn show_hover(&mut self, info: String, explicit: bool) {
         let ch = match (&self.mouse_hover, explicit) {
             (Some(m), false) => m.word.0,
@@ -1694,6 +1827,27 @@ impl App {
                 None => self.say("No language server is running for this file"),
             },
 
+            Cmd::AiComplete => match self.ai.ghost.clone().filter(|g| self.doc().is_some_and(|d| g.fits(d))) {
+                // Already on screen: read all of it.
+                Some(g) => self.say(g.spoken(true)),
+                None => self.ask_ai(true),
+            },
+            Cmd::AiAccept => self.accept_ai(),
+            Cmd::AiToggle => {
+                let on = !self.settings.ai_completion.enabled;
+                self.settings.ai_completion.enabled = on;
+                self.ai.dismiss();
+                self.store_settings();
+                if !on {
+                    self.say("AI suggestions off");
+                } else if let Err(e) = ai::Job::check(&self.settings.ai_completion, &self.ai.keys) {
+                    self.show_settings(SettingsTab::Ai);
+                    self.fail(e);
+                } else {
+                    self.say("AI suggestions on");
+                }
+            }
+
             Cmd::ToggleTerminal => {
                 if self.dock == Some(Dock::Terminal) && (self.terminal_focused() || self.terminals.is_empty()) {
                     self.dock = None;
@@ -1898,6 +2052,10 @@ impl App {
                 events.push(e);
                 continue;
             }
+            if key == Key::Tab && !m.any() && in_editor && self.picker.is_none() && self.ai_takes_tab() {
+                self.queue.push(Cmd::AiAccept);
+                continue;
+            }
             if self.picker.is_some() || (in_editor && self.completion.is_some()) {
                 let k = match key {
                     _ if m.any() => None,
@@ -1956,7 +2114,9 @@ impl App {
         let Some(d) = self.docs.get(self.active) else { return false };
         match key {
             Key::Escape => {
-                if self.hover.take().is_some() {
+                if self.ai.dismiss() {
+                    self.say("Suggestion dismissed");
+                } else if self.hover.take().is_some() {
                 } else if d.read_only {
                     self.queue.push(Cmd::FileClose);
                 } else if self.find.open {
@@ -2043,6 +2203,14 @@ impl App {
         while let Ok(e) = self.rx.try_recv() {
             self.on_event(e);
         }
+        if let Some(t) = self.ai.due {
+            if Instant::now() >= t {
+                self.ask_ai(false);
+            }
+            if let Some(t) = self.ai.due {
+                self.ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
+            }
+        }
         for e in self.lsp.poll() {
             self.on_lsp(e);
         }
@@ -2097,6 +2265,7 @@ impl App {
 
     fn on_event(&mut self, e: AppEvent) {
         match e {
+            AppEvent::Ai(r) => self.on_ai(r),
             AppEvent::PickedFiles(f) => f.iter().for_each(|f| { self.open(f, None); }),
             AppEvent::PickedFolder(f) => self.request_folder(f),
             AppEvent::PickedSave(id, p) => {
@@ -2231,7 +2400,15 @@ impl App {
             d.select((if extend { d.sel.0 } else { ch }, ch), true);
             self.ctx.request_repaint();
         }
+        self.ai.ghost = self.ai.ghost.take().and_then(|g| g.follow(self.docs.get(self.active)?));
         if out.changed {
+            let cfg = &self.settings.ai_completion;
+            self.ai.due = None;
+            if cfg.enabled && cfg.automatic && self.ai.ghost.is_none() {
+                let wait = Duration::from_millis(cfg.delay_ms as u64);
+                self.ai.due = Some(Instant::now() + wait);
+                self.ctx.request_repaint_after(wait);
+            }
             self.hover = None;
             self.mouse_hover = None;
             self.sync(self.active);

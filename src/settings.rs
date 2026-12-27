@@ -74,12 +74,13 @@ impl Default for TerminalSettings {
 pub struct Accessibility {
     pub announce_problems: bool,
     pub announce_terminal_output: bool,
+    pub announce_ai_suggestions: bool,
     pub reduce_motion: bool,
 }
 
 impl Default for Accessibility {
     fn default() -> Self {
-        Self { announce_problems: true, announce_terminal_output: true, reduce_motion: false }
+        Self { announce_problems: true, announce_terminal_output: true, announce_ai_suggestions: true, reduce_motion: false }
     }
 }
 
@@ -108,6 +109,41 @@ impl Default for LanguageServers {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiProvider {
+    Claude,
+    Deepseek,
+    Gemini,
+    Openai,
+    /// Any service with an OpenAI-style chat API, such as Ollama or OpenRouter.
+    Custom,
+}
+
+/// Suggestions from an AI service. The API keys are not here but in keys.json.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AiCompletion {
+    /// Off until the user asks for it, because it sends code to another company.
+    pub enabled: bool,
+    pub provider: AiProvider,
+    /// Empty uses the provider's default.
+    pub model: String,
+    /// Address of a custom service, up to and including `/v1`.
+    pub url: String,
+    /// Suggest when typing pauses, not only when asked.
+    pub automatic: bool,
+    pub delay_ms: usize,
+    /// Also send the start of other open files in the same language.
+    pub open_files: bool,
+}
+
+impl Default for AiCompletion {
+    fn default() -> Self {
+        Self { enabled: false, provider: AiProvider::Claude, model: String::new(), url: String::new(), automatic: true, delay_ms: 400, open_files: true }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -117,6 +153,7 @@ pub struct Settings {
     pub terminal: TerminalSettings,
     pub accessibility: Accessibility,
     pub language_servers: LanguageServers,
+    pub ai_completion: AiCompletion,
     /// Command id -> shortcut. An empty string removes the shortcut.
     pub keybindings: BTreeMap<String, String>,
     /// Keys we don't know are kept, so other versions' settings survive a save.
@@ -133,6 +170,7 @@ impl Default for Settings {
             terminal: TerminalSettings::default(),
             accessibility: Accessibility::default(),
             language_servers: LanguageServers::default(),
+            ai_completion: AiCompletion::default(),
             keybindings: BTreeMap::new(),
             extra: Map::new(),
         }
@@ -155,6 +193,7 @@ impl Settings {
         self.editor.tab_size = self.editor.tab_size.clamp(1, 16);
         self.terminal.font_size = self.terminal.font_size.clamp(8.0, 72.0);
         self.terminal.scrollback_lines = self.terminal.scrollback_lines.clamp(100, 100_000);
+        self.ai_completion.delay_ms = self.ai_completion.delay_ms.clamp(100, 5000);
     }
 
     pub fn to_json(&self) -> String {

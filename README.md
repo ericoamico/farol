@@ -7,6 +7,7 @@ A native code editor written in Rust. No browser engine inside: the interface is
 - Finds a language server when you open a known file type, and downloads one if you have none
 - Integrated terminal that screen readers can follow, with its output available as plain text
 - Brackets and quotes close themselves while you type
+- Optional code suggestions from Claude, DeepSeek, Gemini, OpenAI or a model on your computer, with your own API key
 - Everything works from the keyboard, and every command below can be remapped
 - Dark, light and high contrast themes, zoom, and the Atkinson Hyperlegible fonts
 
@@ -15,11 +16,11 @@ A native code editor written in Rust. No browser engine inside: the interface is
 Linux (Debian, Ubuntu and derivatives):
 
 ```bash
-sudo apt install ./farol_0.3.0_amd64.deb
+sudo apt install ./farol_0.4.0_amd64.deb
 ```
 
-Windows: run `farol-0.3.0-setup.exe`. It installs for your user only and needs no administrator rights.
-The setup is not signed, so SmartScreen may ask you to confirm. `farol-0.3.0-portable.exe` runs without installing.
+Windows: run `farol-0.4.0-setup.exe`. It installs for your user only and needs no administrator rights.
+The setup is not signed, so SmartScreen may ask you to confirm. `farol-0.4.0-portable.exe` runs without installing.
 
 ## Language servers
 
@@ -79,6 +80,44 @@ or when you press `Ctrl+Space`.
 
 Typing more letters narrows the list. When the list opens by itself, its first item is announced and the screen reader
 stays in the editor. It moves to the list when you press one of the arrow keys, or right away with `Ctrl+Space`.
+
+## AI suggestions
+
+Farol can ask an AI service to continue the code at the cursor. It only suggests text: it can't run commands or change
+files. It is off until you turn it on in Settings, AI suggestions, where you choose the service and save your API key.
+"Test connection" checks them without sending any of your code.
+
+| Service | Default model | Environment variable used if no key is saved |
+|---|---|---|
+| Claude | `claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
+| DeepSeek | `deepseek-flash` | `DEEPSEEK_API_KEY` |
+| Gemini | `gemini-3.5-flash-lite` | `GEMINI_API_KEY` |
+| OpenAI | `gpt-6-luna` | `OPENAI_API_KEY` |
+| Other: any OpenAI-style chat API, such as Ollama, OpenRouter or Mistral | none | none |
+
+The suggestion appears in italics at the cursor when you pause typing.
+
+| Key | What it does |
+|---|---|
+| `Tab` or `Alt+Enter` | Insert the suggestion |
+| `Escape` | Dismiss it |
+| `Ctrl+Shift+Space` | Ask for a suggestion now, or read all of the one shown |
+
+If the list of names is open too, `Enter` takes from the list and `Tab` takes the AI suggestion, unless you have moved
+through the list with the arrows. When Tab moves focus, use `Alt+Enter`. Suggestions are announced by their first line;
+turn that off in Settings.
+
+What is sent: the code around the cursor, the file's name or its path inside the open folder, and the start of up to
+three other open files in the same language (you can turn those off). Files that usually hold passwords or keys, such as
+`.env` or `*.pem`, are never sent, but a password written in ordinary code is. The service may charge for each request.
+
+Keys are kept as plain text in `keys.json`, next to `settings.json`. On Linux only your user can read it.
+
+```json
+{
+  "aiCompletion": { "enabled": true, "provider": "deepseek", "automatic": true, "delayMs": 400 }
+}
+```
 
 ## Brackets and quotes
 
@@ -160,6 +199,9 @@ their shell meaning. Copy, cut, paste and select all use the system keys and can
 | Command | Default | Works in the terminal | Id |
 |---|---|---|---|
 | Suggest completions | `Ctrl+Space` |  | `code.complete` |
+| Ask AI for a suggestion | `Ctrl+Shift+Space` |  | `code.aiSuggest` |
+| Insert AI suggestion | `Alt+Enter` |  | `code.aiAccept` |
+| Turn AI suggestions on or off | none | yes | `code.aiToggle` |
 | Describe symbol at cursor | `Ctrl+I` |  | `code.hover` |
 | Rename symbol | `F2` |  | `code.rename` |
 | Format file | `Alt+Shift+F` |  | `code.format` |
